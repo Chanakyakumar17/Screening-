@@ -1,0 +1,228 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened primitive helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRoomId(id) {
+      return id is string && id.size() >= 6 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isRoomHost(roomId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/rooms/$(roomId))
+        && get(/databases/$(database)/documents/rooms/$(roomId)).data.hostId == request.auth.uid;
+    }
+
+    // Entity validation blueprints
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == uid && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoom(data) {
+      return data.keys().hasAll([
+          'roomId', 'hostId', 'hostName', 'title', 'description',
+          'sourceType', 'visibility', 'status', 'hasPassword',
+          'chatEnabled', 'maxParticipants', 'approvedCount',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'roomId', 'hostId', 'hostName', 'title', 'description',
+          'sourceType', 'youtubeUrl', 'youtubeVideoId',
+          'localFileName', 'localFileSizeLabel', 'localMimeType',
+          'visibility', 'status', 'hasPassword',
+          'chatEnabled', 'maxParticipants', 'approvedCount',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidRoomId(data.roomId)
+        && isValidId(data.hostId)
+        && data.hostId == request.auth.uid
+        && data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 80
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.description is string && data.description.size() <= 600
+        && data.sourceType in ['youtube', 'local']
+        && (!('youtubeUrl' in data) || (data.youtubeUrl is string && data.youtubeUrl.size() <= 300))
+        && (!('youtubeVideoId' in data) || (data.youtubeVideoId is string && data.youtubeVideoId.size() <= 32))
+        && (!('localFileName' in data) || (data.localFileName is string && data.localFileName.size() <= 240))
+        && (!('localFileSizeLabel' in data) || (data.localFileSizeLabel is string && data.localFileSizeLabel.size() <= 40))
+        && (!('localMimeType' in data) || (data.localMimeType is string && data.localMimeType.size() <= 80))
+        && data.visibility in ['private', 'invite_only']
+        && data.status in ['CREATED', 'WAITING', 'LIVE', 'LOCKED', 'ENDED']
+        && data.hasPassword is bool
+        && data.chatEnabled is bool
+        && data.maxParticipants is number && data.maxParticipants == 30
+        && data.approvedCount is number && data.approvedCount >= 0 && data.approvedCount <= 30
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidParticipant(data, roomId) {
+      return data.keys().hasAll([
+          'participantId', 'roomId', 'hostId', 'username',
+          'role', 'approvalStatus', 'joinedAt', 'lastActiveAt'
+        ])
+        && data.keys().hasOnly([
+          'participantId', 'roomId', 'hostId', 'username',
+          'role', 'approvalStatus', 'joinedAt', 'lastActiveAt'
+        ])
+        && isValidId(data.participantId)
+        && data.roomId == roomId && isValidRoomId(data.roomId)
+        && data.hostId == request.auth.uid && isValidId(data.hostId)
+        && data.username is string && data.username.size() >= 1 && data.username.size() <= 50
+        && data.role in ['HOST', 'PARTICIPANT']
+        && data.approvalStatus in ['PENDING', 'APPROVED', 'REJECTED', 'REMOVED']
+        && data.joinedAt is timestamp
+        && data.lastActiveAt is timestamp;
+    }
+
+    function isValidMessage(data, roomId) {
+      return data.keys().hasAll([
+          'messageId', 'roomId', 'hostId', 'senderName',
+          'senderRole', 'text', 'isAnnouncement', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'messageId', 'roomId', 'hostId', 'senderName',
+          'senderRole', 'text', 'isAnnouncement', 'createdAt'
+        ])
+        && isValidId(data.messageId)
+        && data.roomId == roomId && isValidRoomId(data.roomId)
+        && data.hostId == request.auth.uid && isValidId(data.hostId)
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 50
+        && data.senderRole in ['HOST', 'PARTICIPANT']
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 500
+        && data.isAnnouncement is bool
+        && data.createdAt is timestamp;
+    }
+
+    // Startup connectivity check document (read-only)
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // Private host user profiles (PII strictly owner-only)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isVerified()
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isVerified()
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // Screening rooms owned by an authenticated host
+    match /rooms/{roomId} {
+      allow get: if isValidRoomId(roomId) && isSignedIn() && existing().hostId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.hostId == request.auth.uid;
+      allow create: if isValidRoomId(roomId)
+        && isVerified()
+        && isValidRoom(incoming())
+        && incoming().roomId == roomId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidRoomId(roomId)
+        && isVerified()
+        && existing().hostId == request.auth.uid
+        && existing().status != 'ENDED'
+        && isValidRoom(incoming())
+        && incoming().roomId == existing().roomId
+        && incoming().hostId == existing().hostId
+        && incoming().createdAt == existing().createdAt
+        && incoming().maxParticipants == existing().maxParticipants
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvedCount', 'chatEnabled', 'hasPassword', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'visibility', 'updatedAt'])
+        );
+      allow delete: if isValidRoomId(roomId)
+        && isVerified()
+        && existing().hostId == request.auth.uid;
+
+      // Participants subcollection (Master Gate checks parent room hostId)
+      match /participants/{participantId} {
+        allow get: if isValidRoomId(roomId) && isValidId(participantId) && isRoomHost(roomId);
+        allow list: if isSignedIn() && resource.data.hostId == request.auth.uid;
+        allow create: if isValidRoomId(roomId)
+          && isValidId(participantId)
+          && isVerified()
+          && isValidParticipant(incoming(), roomId)
+          && incoming().participantId == participantId
+          && incoming().joinedAt == request.time
+          && incoming().lastActiveAt == request.time
+          && isRoomHost(roomId);
+        allow update: if isValidRoomId(roomId)
+          && isValidId(participantId)
+          && isVerified()
+          && isValidParticipant(incoming(), roomId)
+          && incoming().participantId == existing().participantId
+          && incoming().roomId == existing().roomId
+          && incoming().hostId == existing().hostId
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().lastActiveAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['approvalStatus', 'lastActiveAt'])
+          && isRoomHost(roomId);
+        allow delete: if isValidRoomId(roomId) && isValidId(participantId) && isVerified() && isRoomHost(roomId);
+      }
+
+      // Chat messages archive subcollection (Master Gate checks parent room hostId)
+      match /messages/{messageId} {
+        allow get: if isValidRoomId(roomId) && isValidId(messageId) && isRoomHost(roomId);
+        allow list: if isSignedIn() && resource.data.hostId == request.auth.uid;
+        allow create: if isValidRoomId(roomId)
+          && isValidId(messageId)
+          && isVerified()
+          && isValidMessage(incoming(), roomId)
+          && incoming().messageId == messageId
+          && incoming().createdAt == request.time
+          && isRoomHost(roomId);
+        allow update: if false;
+        allow delete: if isValidRoomId(roomId) && isValidId(messageId) && isVerified() && isRoomHost(roomId);
+      }
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Craft Screening",
+  "description": "Your Film. Your People. One Screening. Private online movie screening platform with YouTube synchronization, 20 GB+ local media WebRTC streaming, host approval waiting rooms, and live group chat for up to 30 participants.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
